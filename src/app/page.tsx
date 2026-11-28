@@ -4,7 +4,7 @@ import { Check, Loader2, RotateCcw, Pencil, Wallet, Smartphone, Landmark, Hash, 
 import { Button } from '@/components/ui/button';
 import { toast } from '@/hooks/use-toast';
 import { useBillStore } from '@/hooks/use-bill-store';
-import { savePayment, getSystemPassword, getBills, saveBills, patchBillInMemory, patchBillDirect, setDailyUnlocked, getBanks, getUserPerm, getBillSearchAutoResetSec, addBillsToMemoryOnly, getSalespersonContacts, saveSalespersonContacts, findSalespersonContact, cleanSalespersonName, calculateBillDiscountPercent, findBillFast, Bill } from '@/lib/billStore';
+import { savePayment, getSystemPassword, getBills, saveBills, patchBillInMemory, patchBillDirect, setDailyUnlocked, getBanks, getUserPerm, getBillSearchAutoResetSec, addBillsToMemoryOnly, getPartyContacts, getSalespersonContacts, saveSalespersonContacts, findSalespersonContact, cleanSalespersonName, calculateBillDiscountPercent, findBillFast, getWhatsAppTemplates, Bill } from '@/lib/billStore';
 import { getRole, getLoggedInName } from '@/lib/auth';
 import { cn } from '@/lib/utils';
 import TopNav from '@/components/TopNav';
@@ -2995,30 +2995,53 @@ export default function Dashboard() {
 *Kripya party se is bill ka payment collection coordinate karein.*`;
   }, [selectedBill, selectedDriver, lcInputVal, cashAmt, upiAmt, chqAmt, paymentMode, recDateOverride, recDateInput]);
 
-  // ── WhatsApp Direct Reminder to Salesperson ─────────────────────────────────
+  // ── WhatsApp Pending Reminder sent to Party by default ─────────────────────
   const handleSendWhatsAppToSalesperson = useCallback((targetBill?: Bill | null) => {
     const b = targetBill || selectedBill;
     if (!b) return;
 
-    const rawSalespersonName = (b.salespersonName || '').trim();
-    const salespersonName = cleanSalespersonName(rawSalespersonName).trim() || rawSalespersonName;
-    const msg = formatSalespersonWhatsAppMessage(b, rawSalespersonName, true);
+    const tpl = getWhatsAppTemplates().pending;
+    const msg = tpl
+      .replace(/{{billNo}}/g, b.billNo || '')
+      .replace(/{{billDate}}/g, b.date || '')
+      .replace(/{{partyName}}/g, b.partyName || '')
+      .replace(/{{billAmt}}/g, (Number(b.billNetAmt) || 0).toLocaleString('en-IN'))
+      .replace(/{{days}}/g, String(b.billAgeing || 0));
 
-    // Robust search using findSalespersonContact (handles exact, clean name without SMN suffix, id, etc.)
-    const contact = findSalespersonContact(rawSalespersonName) || findSalespersonContact(salespersonName);
+    const partyContact = getPartyContacts().find(c => (c.name || '').toLowerCase() === (b.partyName || '').toLowerCase());
+    const cleanDigits = (partyContact?.mobile || '').replace(/\D/g, '');
 
-    const cleanDigits = (contact?.mobile || '').replace(/\D/g, '');
     if (cleanDigits.length >= 10) {
       const phone = cleanDigits.length === 10 ? `91${cleanDigits}` : cleanDigits;
       openWhatsApp({ phone, text: msg });
     } else {
-      // Prompt modal to enter & save salesperson mobile number
-      setSpModalSalespersonName(rawSalespersonName || salespersonName || 'Salesperson');
-      setSpModalPhone(contact?.mobile || '');
-      setSpPendingBill(b);
-      setShowSalespersonPhoneModal(true);
+      // Fallback to salesperson if party mobile is not found
+      const rawSalespersonName = (b.salespersonName || '').trim();
+      const contact = findSalespersonContact(rawSalespersonName);
+      const salesDigits = (contact?.mobile || '').replace(/\D/g, '');
+      if (salesDigits.length >= 10) {
+        const phone = salesDigits.length === 10 ? `91${salesDigits}` : salesDigits;
+        openWhatsApp({ phone, text: msg });
+      } else {
+        toast({
+          title: 'Mobile No Missing',
+          description: `Party (${b.partyName}) mobile number not found in contacts. Please add party contact in Settings.`,
+        });
+      }
     }
-  }, [selectedBill, formatSalespersonWhatsAppMessage]);
+  }, [selectedBill]);
+
+  const sendBillWaForSelected = (phone: string) => {
+    if (!selectedBill) return;
+    const tpl = getWhatsAppTemplates().pending;
+    const msg = tpl
+      .replace(/{{billNo}}/g, selectedBill.billNo || '')
+      .replace(/{{billDate}}/g, selectedBill.date || '')
+      .replace(/{{partyName}}/g, selectedBill.partyName || '')
+      .replace(/{{billAmt}}/g, (Number(selectedBill.billNetAmt) || 0).toLocaleString('en-IN'))
+      .replace(/{{days}}/g, String(selectedBill.billAgeing || 0));
+    openWhatsApp({ phone, text: msg });
+  };
 
   const handleSaveSalespersonPhoneAndSend = async () => {
     if (!spPendingBill) return;
@@ -3927,7 +3950,23 @@ export default function Dashboard() {
                 <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-border/40 pb-1.5">
                   <div className="flex items-center gap-2 flex-wrap min-w-0">
                     <span className={cn("text-[22px] sm:text-[25px] font-black text-primary uppercase tracking-wider", isDriverMode && "text-[18px] sm:text-[20px]")}>{selectedBill.billNo}</span>
-                    <span className={cn("text-[17px] sm:text-[19px] font-black text-foreground uppercase", isDriverMode && "text-[13px] sm:text-[14px]")}>{selectedBill.partyName}</span>
+                    <span className={cn("text-[17px] sm:text-[19px] font-black text-foreground uppercase", isDriverMode && "text-[13px] sm:text-[14px]")}>
+                      {selectedBill.partyName}
+                      {(() => {
+                        const pContact = getPartyContacts().find(c => (c.name || '').toLowerCase() === (selectedBill.partyName || '').toLowerCase());
+                        const pMob = pContact?.mobile || '';
+                        if (!pMob) return null;
+                        return (
+                          <span
+                            onClick={(e) => { e.stopPropagation(); sendBillWaForSelected(pMob); }}
+                            className="ml-2 inline-flex items-center gap-1 bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-200 px-2 py-0.5 rounded-lg text-xs font-black cursor-pointer hover:bg-emerald-200 transition-colors align-middle"
+                            title="Click to WhatsApp Party"
+                          >
+                            📞 {pMob}
+                          </span>
+                        );
+                      })()}
+                    </span>
                     {(selectedBill.deliveryDate || selectedBill.date) && (
                       <div className={cn("flex items-center bg-amber-100 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-200 px-2.5 py-1 rounded-xl shadow-xs shrink-0", isDriverMode && "px-2 py-0.5 rounded-lg text-[10px]")}>
                         <span className="text-[9px] font-black uppercase text-amber-800 dark:text-amber-300 mr-1">DEL DATE:</span>
@@ -3953,11 +3992,20 @@ export default function Dashboard() {
                   )}
 
                   {/* SALESMAN NAME */}
-                  {selectedBill.salespersonName && (
-                    <div className={cn("flex items-center bg-lime-200/90 dark:bg-lime-950/70 border border-lime-400 dark:border-lime-700 text-lime-950 dark:text-lime-200 px-3 py-1.5 rounded-xl shadow-xs", isDriverMode && "px-2 py-0.5 rounded-lg text-[11px]")}>
-                      <span className={cn("text-[15px] sm:text-[16px] font-black uppercase", isDriverMode && "text-[11px]")}>{selectedBill.salespersonName}</span>
-                    </div>
-                  )}
+                  {selectedBill.salespersonName && (() => {
+                    const sContact = findSalespersonContact(selectedBill.salespersonName) || getSalespersonContacts().find(c => (c.name || '').toLowerCase() === (selectedBill.salespersonName || '').toLowerCase());
+                    const sMob = sContact?.mobile || '';
+                    return (
+                      <div
+                        onClick={sMob ? (e) => { e.stopPropagation(); sendBillWaForSelected(sMob); } : undefined}
+                        className={cn("flex items-center gap-1.5 bg-lime-200/90 dark:bg-lime-950/70 border border-lime-400 dark:border-lime-700 text-lime-950 dark:text-lime-200 px-3 py-1.5 rounded-xl shadow-xs cursor-pointer hover:bg-lime-300 transition-colors", isDriverMode && "px-2 py-0.5 rounded-lg text-[11px]")}
+                        title={sMob ? "Click to WhatsApp Salesman" : undefined}
+                      >
+                        <span className={cn("text-[15px] sm:text-[16px] font-black uppercase", isDriverMode && "text-[11px]")}>{selectedBill.salespersonName}</span>
+                        {sMob && <span className="text-[11px] font-black opacity-90">({sMob})</span>}
+                      </div>
+                    );
+                  })()}
 
                   {/* REC AMOUNT */}
                   {collected2 > 0 && (

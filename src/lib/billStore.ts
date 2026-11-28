@@ -2724,13 +2724,14 @@ export async function bulkPatchBillsInMemory(
 
 // ─── Settings — in-memory (from Supabase), session-only state in sessionStorage ─
 const DEFAULT_WA_TEMPLATES: WhatsAppTemplates = {
-  pending: `PANDDING BILL 
+  pending: `PANDDING PAYMENT OF THIS BILLS 
 BILL DATE : {{billDate}}
 BILL NO :- {{billNo}}
 PARTY :- {{partyName}}
 BILL AMT: {{billAmt}}
-DAYS={{days}}
-REC AND PAID OFFICE.`,
+
+AGAR PAYMENT HUA HE TO PLEASE USKA DETAILS SEND KARE ..
+THANKS... `,
   fbr: `Dear ..
 Bill No: {{billNo}}
 Bill Date:- {{billDate}}

@@ -1,7 +1,8 @@
 
 import { useState } from 'react';
-import { X, RotateCcw, AlertTriangle, Loader2, Lock, Trash2 } from 'lucide-react';
-import { Bill, resetBill, deleteBill, getOwnerPassword } from '@/lib/billStore';
+import { X, RotateCcw, AlertTriangle, Loader2, Lock, Trash2, MessageCircle } from 'lucide-react';
+import { Bill, resetBill, deleteBill, getOwnerPassword, getPartyContacts, getSalespersonContacts, findSalespersonContact, getWhatsAppTemplates } from '@/lib/billStore';
+import { openWhatsApp } from '@/lib/whatsapp';
 import { cn } from '@/lib/utils';
 import { isBillStatementMatched, STATEMENT_MATCHED_AMOUNT_CLS } from '@/lib/statementMatch';
 
@@ -16,6 +17,23 @@ export default function BillDetailModal({ bill, onClose }: Props) {
   const [ownerPwInput, setOwnerPwInput] = useState('');
   const [pwError, setPwError] = useState(false);
 
+  function sendBillWa(phone: string) {
+    const tpl = getWhatsAppTemplates().pending;
+    const msg = tpl
+      .replace(/{{billNo}}/g, bill.billNo || '')
+      .replace(/{{billDate}}/g, bill.date || '')
+      .replace(/{{partyName}}/g, bill.partyName || '')
+      .replace(/{{billAmt}}/g, (Number(bill.billNetAmt) || 0).toLocaleString('en-IN'))
+      .replace(/{{days}}/g, String(bill.billAgeing || 0));
+    openWhatsApp({ phone, text: msg });
+  }
+
+  const partyContact = getPartyContacts().find(c => (c.name || '').toLowerCase() === (bill.partyName || '').toLowerCase());
+  const partyMobile = partyContact?.mobile || '';
+
+  const salesContact = findSalespersonContact(bill.salespersonName) || getSalespersonContacts().find(c => (c.name || '').toLowerCase() === (bill.salespersonName || '').toLowerCase());
+  const salesMobile = salesContact?.mobile || '';
+
   const lc = bill.lineCutAmt || 0;
   const outstandingAmt = Math.max(0, bill.billNetAmt - lc - (bill.collectedAmount || 0));
   const reason = bill.cancelLine && isNaN(Number(bill.cancelLine)) ? bill.cancelLine : '';
@@ -23,8 +41,10 @@ export default function BillDetailModal({ bill, onClose }: Props) {
   const fields = [
     { label: 'Date',              value: bill.date },
     { label: 'Salesperson',       value: bill.salespersonName },
+    { label: 'Salesman Mobile',   value: salesMobile ? `${salesMobile}` : '—', mobile: salesMobile },
     { label: 'Bill No',           value: bill.billNo },
     { label: 'Party Name',        value: bill.partyName },
+    { label: 'Party Mobile',      value: partyMobile ? `${partyMobile}` : '—', mobile: partyMobile },
     { label: 'Bill Net Amount',   value: `₹${Number(bill.billNetAmt).toLocaleString('en-IN')}` },
     { label: 'Line Cut Amt',      value: lc > 0 ? `₹${lc.toLocaleString('en-IN')}` : '—' },
     { label: 'Cancel Reason',     value: reason || '—' },
@@ -71,10 +91,10 @@ export default function BillDetailModal({ bill, onClose }: Props) {
 
         {/* Fields */}
         <div className="p-4 space-y-0.5">
-          {fields.map(({ label, value }) => {
+          {fields.map(({ label, value, mobile }) => {
             const isCollField = label === 'Collected Amount' && isBillStatementMatched(bill);
             return (
-              <div key={label} className="flex justify-between items-start py-1.5 border-b border-border/30 last:border-0">
+              <div key={label} className="flex justify-between items-center py-1.5 border-b border-border/30 last:border-0">
                 <span className="text-[10px] text-muted-foreground font-bold uppercase tracking-tight flex items-center gap-1">
                   <span>{label}</span>
                   {isCollField && (
@@ -83,12 +103,24 @@ export default function BillDetailModal({ bill, onClose }: Props) {
                     </span>
                   )}
                 </span>
-                <span className={cn(
-                  "text-xs font-bold text-foreground text-right max-w-[60%] leading-tight",
-                  isCollField && STATEMENT_MATCHED_AMOUNT_CLS
-                )}>
-                  {value}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <span className={cn(
+                    "text-xs font-bold text-foreground text-right leading-tight",
+                    isCollField && STATEMENT_MATCHED_AMOUNT_CLS
+                  )}>
+                    {value}
+                  </span>
+                  {mobile && (
+                    <button
+                      type="button"
+                      onClick={() => sendBillWa(mobile)}
+                      className="p-1 bg-emerald-500/10 text-emerald-600 rounded hover:bg-emerald-500/25 transition-colors cursor-pointer"
+                      title="Open WhatsApp"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
             );
           })}

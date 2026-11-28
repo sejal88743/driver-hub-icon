@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
-import { X, Check, Loader2, Wallet, Smartphone, Landmark, Hash, RotateCcw } from 'lucide-react';
-import { Bill, Bank, savePayment } from '@/lib/billStore';
+import { X, Check, Loader2, Wallet, Smartphone, Landmark, Hash, RotateCcw, MessageCircle } from 'lucide-react';
+import { Bill, Bank, savePayment, getPartyContacts, getSalespersonContacts, findSalespersonContact, getWhatsAppTemplates } from '@/lib/billStore';
+import { openWhatsApp } from '@/lib/whatsapp';
 import BankCombobox from '@/components/BankCombobox';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -15,6 +16,23 @@ type Props = {
 };
 
 export default function BillEditModal({ bill, banks, onClose, onSaved }: Props) {
+  function sendBillWa(phone: string) {
+    const tpl = getWhatsAppTemplates().pending;
+    const msg = tpl
+      .replace(/{{billNo}}/g, bill.billNo || '')
+      .replace(/{{billDate}}/g, bill.date || '')
+      .replace(/{{partyName}}/g, bill.partyName || '')
+      .replace(/{{billAmt}}/g, (Number(bill.billNetAmt) || 0).toLocaleString('en-IN'))
+      .replace(/{{days}}/g, String(bill.billAgeing || 0));
+    openWhatsApp({ phone, text: msg });
+  }
+
+  const partyContact = getPartyContacts().find(c => (c.name || '').toLowerCase() === (bill.partyName || '').toLowerCase());
+  const partyMobile = partyContact?.mobile || '';
+
+  const salesContact = findSalespersonContact(bill.salespersonName) || getSalespersonContacts().find(c => (c.name || '').toLowerCase() === (bill.salespersonName || '').toLowerCase());
+  const salesMobile = salesContact?.mobile || '';
+
   const lc0    = Number(bill.lineCutAmt) || Number(bill.cancelLine) || 0;
   const ca0    = Number(bill.cashAmount) || 0;
   const ua0    = Number(bill.upiAmount) || 0;
@@ -184,7 +202,42 @@ export default function BillEditModal({ bill, banks, onClose, onSaved }: Props) 
             {bill.salespersonName && (
               <p className="text-[10px] font-black text-primary/70 uppercase">{bill.salespersonName}</p>
             )}
-            <div className="grid grid-cols-4 gap-0 rounded-xl overflow-hidden border border-border text-center">
+
+            {/* Contact Numbers Banner */}
+            <div className="grid grid-cols-2 gap-2 bg-background/90 rounded-xl p-2 border border-border/60">
+              <div className="space-y-0.5">
+                <p className="text-[8px] font-black text-muted-foreground uppercase">Party Contact</p>
+                <div className="flex items-center gap-1">
+                  <span className="text-[10px] font-black text-foreground">{partyMobile || 'No Mobile'}</span>
+                  {partyMobile && (
+                    <button
+                      type="button"
+                      onClick={() => sendBillWa(partyMobile)}
+                      className="p-1 bg-emerald-500/10 text-emerald-600 rounded hover:bg-emerald-500/25 transition-colors cursor-pointer"
+                      title="WhatsApp Party"
+                    >
+                      <MessageCircle className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="space-y-0.5 border-l border-border/60 pl-2">
+                <p className="text-[8px] font-black text-muted-foreground uppercase">Salesman Contact</p>
+                <div className="flex items-center gap-1">
+                  <span className="text-[10px] font-black text-foreground">{salesMobile || 'No Mobile'}</span>
+                  {salesMobile && (
+                    <button
+                      type="button"
+                      onClick={() => sendBillWa(salesMobile)}
+                      className="p-1 bg-emerald-500/10 text-emerald-600 rounded hover:bg-emerald-500/25 transition-colors cursor-pointer"
+                      title="WhatsApp Salesman"
+                    >
+                      <MessageCircle className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div><div className="grid grid-cols-4 gap-0 rounded-xl overflow-hidden border border-border text-center">
               <div className="py-1.5 px-1 bg-primary/5">
                 <p className="text-[7px] font-black text-primary/60 uppercase leading-none mb-0.5">Bill Amt</p>
                 <p className="text-[12px] font-black text-primary leading-none">₹{bill.billNetAmt.toLocaleString('en-IN')}</p>
