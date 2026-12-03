@@ -62,7 +62,7 @@ export default function BillDetailModal({ bill, onClose }: Props) {
 
   async function handleConfirmAction() {
     const ownerPw = (getOwnerPassword() || '').trim();
-    if (ownerPwInput.trim().toUpperCase() !== ownerPw.toUpperCase()) {
+    if (!ownerPw || ownerPwInput.trim().toUpperCase() !== ownerPw.toUpperCase()) {
       setPwError(true);
       return;
     }

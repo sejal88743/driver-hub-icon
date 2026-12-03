@@ -30,7 +30,7 @@ export default function DatePwModal({ isOpen, onClose, onSuccess, systemPassword
   if (!isOpen) return null;
 
   const handleUnlock = () => {
-    if (datePwInput === systemPassword) {
+    if (systemPassword && datePwInput === systemPassword) {
       onSuccess();
       setDatePwInput('');
       setDatePwError(false);

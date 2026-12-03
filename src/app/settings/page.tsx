@@ -2572,7 +2572,7 @@ export default function SettingsPage() {
 
   function handleSaveSuffix() {
     setSavingPw(true);
-    saveSystemPasswordSuffix(pwSuffix);
+    saveSystemPasswordSuffix(pwSuffix.trim());
     setTimeout(() => {
       setSavingPw(false);
       setSuffixSavedMsg(true);
@@ -3290,11 +3290,11 @@ export default function SettingsPage() {
             <div className="grid grid-cols-2 gap-2 mb-2">
               <div className="bg-primary/5 p-2 rounded-xl border border-primary/10">
                 <p className="text-[9px] font-black text-primary uppercase tracking-widest leading-none mb-0.5">Live System PW</p>
-                <p className="text-base font-black text-primary leading-tight">{getSystemPassword()}</p>
+                <p className="text-base font-black text-primary leading-tight">{getSystemPassword() || 'Not Set'}</p>
               </div>
               <div className="bg-indigo-500/10 p-2 rounded-xl border border-indigo-500/20">
                 <p className="text-[9px] font-black text-indigo-500 uppercase tracking-widest leading-none mb-0.5">Live Owner PW</p>
-                <p className="text-base font-black text-indigo-500 leading-tight">{getOwnerPassword()}</p>
+                <p className="text-base font-black text-indigo-500 leading-tight">{getOwnerPassword() || 'Not Set'}</p>
               </div>
             </div>
             <div className="flex gap-2">

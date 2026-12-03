@@ -871,7 +871,8 @@ export function loadCreditAssigns(serverAssigns: Record<string, CreditAssign>) {
   dispatchUpdate();
 }
 
-let _pwSuffix: string = (typeof window !== 'undefined' ? localStorage.getItem(LS_PW_SUFFIX) : null) || 'AS';
+let _pwSuffix: string = (typeof window !== 'undefined' ? localStorage.getItem(LS_PW_SUFFIX) : null) || '';
+let _ownerPassword: string = (typeof window !== 'undefined' ? localStorage.getItem('vt_owner_password') : null) || '';
 let _billSearchAutoResetSec: number = typeof window !== 'undefined' ? Number(localStorage.getItem(LS_SEARCH_RESET_SEC) ?? 4) : 4;
 let _waTemplates: WhatsAppTemplates | null = null;
 // User permissions: name → {canEdit, canAdd, canBackDate}
@@ -1005,9 +1006,19 @@ export function setServerData(data: {
 
   persistLocalState();
 
-  if (data.settings?.['pw_suffix']) {
-    _pwSuffix = data.settings['pw_suffix'];
-    localStorage.setItem(LS_PW_SUFFIX, _pwSuffix);   // cache for instant login on reload
+  if (data.settings !== undefined) {
+    const dbSuffix = String(data.settings['pw_suffix'] ?? '').trim();
+    _pwSuffix = dbSuffix;
+    if (typeof window !== 'undefined') {
+      if (dbSuffix) localStorage.setItem(LS_PW_SUFFIX, dbSuffix);
+      else localStorage.removeItem(LS_PW_SUFFIX);
+    }
+    const dbOwnerPw = String(data.settings['owner_password'] ?? '').trim();
+    _ownerPassword = dbOwnerPw;
+    if (typeof window !== 'undefined') {
+      if (dbOwnerPw) localStorage.setItem('vt_owner_password', dbOwnerPw);
+      else localStorage.removeItem('vt_owner_password');
+    }
   }
   if (data.settings?.['wa_templates']) {
     try { _waTemplates = JSON.parse(data.settings['wa_templates']); } catch { /* ignore */ }
@@ -1205,8 +1216,17 @@ export function applyRealtimeTableChange(
       const key = record.key;
       const value = record.value;
       if (key === 'pw_suffix') {
-        _pwSuffix = value;
-        localStorage.setItem(LS_PW_SUFFIX, _pwSuffix);
+        _pwSuffix = String(value || '').trim();
+        if (typeof window !== 'undefined') {
+          if (_pwSuffix) localStorage.setItem(LS_PW_SUFFIX, _pwSuffix);
+          else localStorage.removeItem(LS_PW_SUFFIX);
+        }
+      } else if (key === 'owner_password') {
+        _ownerPassword = String(value || '').trim();
+        if (typeof window !== 'undefined') {
+          if (_ownerPassword) localStorage.setItem('vt_owner_password', _ownerPassword);
+          else localStorage.removeItem('vt_owner_password');
+        }
       } else if (key === 'wa_templates') {
         try { _waTemplates = JSON.parse(value); } catch {}
       } else if (key === 'user_perms') {
@@ -2814,14 +2834,19 @@ export function setDailyUnlocked() {
 export function getPwSuffix(): string { return _pwSuffix; }
 
 export function getSystemPassword(): string {
+  const suffix = (_pwSuffix || '').trim();
+  if (!suffix) return '';
   const now = new Date();
   const dd = String(now.getDate()).padStart(2, '0');
   const mm = String(now.getMonth() + 1).padStart(2, '0');
-  return `${dd}${mm}${_pwSuffix}`;
+  return `${dd}${mm}${suffix}`;
 }
 
-// Owner login and System login have the exact same password
+// Owner login strictly uses the password saved in the database (never a hardcoded default)
 export function getOwnerPassword(): string {
+  if (_ownerPassword && _ownerPassword.trim()) {
+    return _ownerPassword.trim();
+  }
   return getSystemPassword();
 }
 
@@ -2891,8 +2916,13 @@ export async function saveUserPassword(name: string, password: string): Promise<
 }
 
 export function saveSystemPasswordSuffix(suffix: string) {
-  _pwSuffix = suffix;
-  import('@/lib/apiSync').then(m => m.apiPushSetting('pw_suffix', suffix)).catch(() => {});
+  const clean = (suffix || '').trim();
+  _pwSuffix = clean;
+  if (typeof window !== 'undefined') {
+    if (clean) localStorage.setItem(LS_PW_SUFFIX, clean);
+    else localStorage.removeItem(LS_PW_SUFFIX);
+  }
+  import('@/lib/apiSync').then(m => m.apiPushSetting('pw_suffix', clean)).catch(() => {});
 }
 
 // ─── Date helpers ─────────────────────────────────────────────────────────────

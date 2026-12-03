@@ -251,10 +251,42 @@ if (typeof window !== 'undefined') {
 }
 
 /**
+ * Returns true ONLY for bills that have a GPay (UPI) or Cheque entry.
+ * Strictly excludes Cash, FBR, Cancel, Credit, Del Pending, Pending, and Unpaid bills.
+ */
+export function isBankPayBill(b?: Bill | null): boolean {
+  if (!b) return false;
+  const mode = (b.paymentMode || '').toLowerCase().trim();
+  if (
+    mode === '' ||
+    mode === 'cash' ||
+    mode === 'fbr' ||
+    mode === 'cancel' ||
+    mode === 'credit' ||
+    mode === 'del pending' ||
+    mode === 'pending' ||
+    mode === 'unpaid'
+  ) {
+    return false;
+  }
+  const eff = getEffAmt(b);
+  if (eff.upi > 0 || eff.chq > 0) return true;
+
+  const isUpiOrChqMode = mode === 'upi' || mode === 'gpay' || mode === 'cheque' || mode === 'chq';
+  const method = (b.paymentMethod || '').toLowerCase().trim();
+  const isUpiOrChqMethod = method === 'upi' || method === 'gpay' || method === 'cheque' || method === 'chq';
+  if ((isUpiOrChqMode || isUpiOrChqMethod) && ((Number(b.collectedAmount) || 0) > 0 || Boolean(b.chequeNo && b.chequeNo.trim()))) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Returns true if the bill was verified and matched against an uploaded bank statement.
+ * Only GPay (UPI) and Cheque bills can ever be considered statement-matched.
  */
 export function isBillStatementMatched(b?: Bill | null): boolean {
-  if (!b) return false;
+  if (!b || !isBankPayBill(b)) return false;
   hydrate();
   if (b.id && _matchedBillIds.has(b.id)) return true;
   if (b.billNo && _matchedBillNos.has(stripGST(b.billNo))) return true;
@@ -325,32 +357,13 @@ export function parseBillNumbersQuery(query: string): string[] {
 }
 
 export function getBillAmountForMatch(b: Bill, targetAmt?: number): number {
-  const os = Math.round((Number(b.outstandingAmount) || 0) * 100) / 100;
+  if (!isBankPayBill(b)) return 0;
   const col = Math.round((Number(b.collectedAmount) || 0) * 100) / 100;
   const eff = getEffAmt(b);
   const effBank = Math.round(((eff.upi > 0 ? eff.upi : 0) + (eff.chq > 0 ? eff.chq : 0)) * 100) / 100;
-  const net = Math.round(Math.max(0, (Number(b.billNetAmt) || 0) - (Number(b.lineCutAmt) || 0)) * 100) / 100;
 
-  // If a target amount is specified and one candidate matches exactly
-  if (targetAmt !== undefined && targetAmt > 0) {
-    if (Math.abs(os - targetAmt) < 0.05) return os;
-    if (Math.abs(col - targetAmt) < 0.05) return col;
-    if (Math.abs(effBank - targetAmt) < 0.05) return effBank;
-    if (Math.abs(net - targetAmt) < 0.05) return net;
-  }
-
-  // 1. If bank payment exists (UPI / Cheque)
   if (effBank > 0) return effBank;
-  // 2. Outstanding amount for pending/credit/unpaid bills
-  if (os > 0 && col === 0) return os;
-  // 3. Collected amount if OS is 0
-  if (col > 0 && os === 0) return col;
-  // 4. Default prefer OS if positive
-  if (os > 0) return os;
-  // 5. Prefer collected if positive
   if (col > 0) return col;
-  // 6. Net bill amount
-  if (net > 0) return net;
   return 0;
 }
 
@@ -359,6 +372,7 @@ export type BillMatchLookupResult = {
   billNo: string;
   bill?: Bill;
   found: boolean;
+  ineligibleReason?: string;
   amount: number;
   osAmount: number;
   colAmount: number;
@@ -415,22 +429,37 @@ export function findBillsForManualMatch(query: string, allBills: Bill[], targetE
     const cleanToken = stripGST(token);
     const b = billMap.get(cleanToken) || billMap.get(token) || (cleanToken ? billMap.get(`GST${cleanToken}`) : undefined);
     if (b) {
-      const os = Math.round((Number(b.outstandingAmount) || 0) * 100) / 100;
-      const col = Math.round((Number(b.collectedAmount) || 0) * 100) / 100;
+      if (!isBankPayBill(b)) {
+        return {
+          queryNo: token,
+          billNo: b.billNo,
+          bill: b,
+          found: false,
+          ineligibleReason: `${b.paymentMode || 'Unpaid'} — sirf GPay/Cheque allowed`,
+          amount: 0,
+          osAmount: 0,
+          colAmount: 0,
+          netAmount: 0,
+          effBankAmount: 0,
+          partyName: b.partyName || '',
+          rawMode: b.paymentMode || 'Unpaid',
+          date: b.paymentDate || b.deliveryDate || b.date || '',
+        };
+      }
       const eff = getEffAmt(b);
       const effBank = Math.round(((eff.upi > 0 ? eff.upi : 0) + (eff.chq > 0 ? eff.chq : 0)) * 100) / 100;
-      const net = Math.round(Math.max(0, (Number(b.billNetAmt) || 0) - (Number(b.lineCutAmt) || 0)) * 100) / 100;
+      const bankAmt = getBillAmountForMatch(b, targetEntryAmt);
 
       return {
         queryNo: token,
         billNo: b.billNo,
         bill: b,
         found: true,
-        amount: getBillAmountForMatch(b, targetEntryAmt),
-        osAmount: os,
-        colAmount: col,
-        netAmount: net,
-        effBankAmount: effBank,
+        amount: bankAmt,
+        osAmount: 0,
+        colAmount: bankAmt,
+        netAmount: 0,
+        effBankAmount: effBank > 0 ? effBank : bankAmt,
         partyName: b.partyName || '',
         rawMode: b.paymentMode || '',
         date: b.paymentDate || b.deliveryDate || b.date || '',
@@ -451,22 +480,11 @@ export function findBillsForManualMatch(query: string, allBills: Bill[], targetE
     };
   });
 
-  // If all bills were found and targetEntryAmt is specified:
-  // Dynamically check if OS, Col, Bank, or Net amounts equal targetEntryAmt exactly (e.g. 2600 + 2400 = 5000!)
+  // Dynamically match bank amount if multiple GPay/Cheque bills equal targetEntryAmt
   if (targetEntryAmt && targetEntryAmt > 0 && results.every(r => r.found)) {
-    const sumOs = Math.round(results.reduce((s, r) => s + r.osAmount, 0) * 100) / 100;
-    const sumCol = Math.round(results.reduce((s, r) => s + r.colAmount, 0) * 100) / 100;
-    const sumNet = Math.round(results.reduce((s, r) => s + r.netAmount, 0) * 100) / 100;
     const sumBank = Math.round(results.reduce((s, r) => s + r.effBankAmount, 0) * 100) / 100;
-
-    if (Math.abs(sumOs - targetEntryAmt) < 0.05) {
-      results.forEach(r => { r.amount = r.osAmount; });
-    } else if (Math.abs(sumCol - targetEntryAmt) < 0.05) {
-      results.forEach(r => { r.amount = r.colAmount; });
-    } else if (Math.abs(sumBank - targetEntryAmt) < 0.05) {
+    if (Math.abs(sumBank - targetEntryAmt) < 0.05) {
       results.forEach(r => { r.amount = r.effBankAmount; });
-    } else if (Math.abs(sumNet - targetEntryAmt) < 0.05) {
-      results.forEach(r => { r.amount = r.netAmount; });
     }
   }
 
@@ -492,6 +510,14 @@ export function manualMatchStatementEntry(
 
   if (lookup.length === 0) {
     return { ok: false, message: 'Koi valid bill number nahi mila.' };
+  }
+
+  const ineligible = lookup.filter(x => x.ineligibleReason);
+  if (ineligible.length > 0) {
+    return {
+      ok: false,
+      message: `Sirf GPay (UPI) ya Cheque wale bills match ho sakte hain (${ineligible.map(i => `${i.billNo}: ${i.rawMode || 'Unpaid'}`).join(', ')}).`,
+    };
   }
 
   const notFound = lookup.filter(x => !x.found);
@@ -767,15 +793,7 @@ export async function downloadUnmatchedStatementEntries(
   if (Array.isArray(bills) && bills.length > 0) {
     const isMatched = (b: Bill) => isBillStatementMatched(b);
 
-    const unmatchedBankBills = bills.filter(b => {
-      const mode = (b.paymentMode || '').toLowerCase();
-      const hasBankPay = mode === 'upi' ||
-                         mode === 'cheque' ||
-                         (Number(b.upiAmount) || 0) > 0 ||
-                         (Number(b.chequeAmount) || 0) > 0 ||
-                         Boolean(b.chequeNo && b.chequeNo.trim().length > 0);
-      return hasBankPay && !isMatched(b);
-    });
+    const unmatchedBankBills = bills.filter(b => isBankPayBill(b) && !isMatched(b));
 
     const billsData: any[][] = [
       [
@@ -1027,19 +1045,10 @@ export function matchStatementWithBills(
   const bankItems: BillBankItem[] = [];
 
   for (const b of bills) {
-    const mode = (b.paymentMode || '').toLowerCase().trim();
-    // Strictly exclude Cash, FBR, Unpaid, Credit, Del Pending, or empty mode
-    if (mode === 'cash' || mode === 'fbr' || mode === 'unpaid' || mode === 'credit' || mode === 'del pending' || mode === '') {
+    if (!isBankPayBill(b)) {
       continue;
     }
-    // Only allow UPI/GPay or Cheque/Chq payment modes with bank amounts
-    const isUpiMode = mode === 'upi' || mode === 'gpay';
-    const isChqMode = mode === 'cheque' || mode === 'chq';
     const eff = getEffAmt(b);
-
-    if (!isUpiMode && !isChqMode && eff.upi <= 0 && eff.chq <= 0 && (!b.chequeNo || !b.chequeNo.trim())) {
-      continue;
-    }
 
     const cleanBn = stripGST(getDisplayBillNo(b));
     const recDate = normDate(b.paymentDate) || normDate(b.deliveryDate) || normDate(b.date);
@@ -1151,11 +1160,16 @@ export function matchStatementWithBills(
 
   // 3. Match against statement entries
   hydrate();
-  const matchedBillIds = new Set<string>(_matchedBillIds);
-  const matchedBillNos = new Set<string>(_matchedBillNos);
+  const eligibleBillNosSet = new Set<string>(bankItems.map(i => stripGST(i.billNo)));
+  const hasBillsLoaded = bills.length > 0;
+  const matchedBillIds = new Set<string>();
+  const matchedBillNos = new Set<string>();
   const manualMatches = { ..._manualMatches };
 
-  // Map existing cached entries by ID and signature to preserve any previous match
+  const filterEligibleNos = (nos: string[]) =>
+    hasBillsLoaded ? nos.filter(bn => eligibleBillNosSet.has(stripGST(bn))) : nos;
+
+  // Map existing cached entries by ID and signature to preserve any previous valid GPay/Cheque match
   const existingMap = new Map<string, StatementEntry>();
   if (_cachedEntries && Array.isArray(_cachedEntries)) {
     for (const ex of _cachedEntries) {
@@ -1182,32 +1196,34 @@ export function matchStatementWithBills(
       matchedBillIds: [],
     };
 
-    // Priority 1: Check manual match record
+    // Priority 1: Check manual match record (only if bills are still GPay/Cheque)
     const dateAmtKey = `${rawEntry.date}_${Math.round(rawEntry.creditAmount * 100) / 100}`;
     const manMatch = manualMatches[sig] || manualMatches[entry.id] || manualMatches[dateAmtKey];
-    if (manMatch && manMatch.billNos.length > 0) {
+    const validManNos = manMatch ? filterEligibleNos(manMatch.billNos) : [];
+    if (manMatch && validManNos.length > 0 && validManNos.length === manMatch.billNos.length) {
       entry.matched = true;
-      entry.matchedBillNos = [...manMatch.billNos];
+      entry.matchedBillNos = [...validManNos];
       entry.matchedBillIds = [...(manMatch.billIds || [])];
-      entry.matchType = manMatch.billNos.length > 1 ? 'multi' : 'single';
-      entry.matchGroupKey = `MANUAL_${manMatch.billNos.map(stripGST).join('+')}`;
+      entry.matchType = validManNos.length > 1 ? 'multi' : 'single';
+      entry.matchGroupKey = `MANUAL_${validManNos.map(stripGST).join('+')}`;
       entry.isManual = true;
-      for (const bn of manMatch.billNos) matchedBillNos.add(stripGST(bn));
+      for (const bn of validManNos) matchedBillNos.add(stripGST(bn));
       for (const id of manMatch.billIds || []) matchedBillIds.add(id);
       entriesCopy.push(entry);
       continue;
     }
 
-    // Priority 2: Check previously matched existing entry
+    // Priority 2: Check previously matched existing entry (only if bills are still GPay/Cheque)
     const existing = existingMap.get(entry.id) || existingMap.get(sig);
-    if (existing && existing.matched && existing.matchedBillNos.length > 0) {
+    const validExistingNos = existing && existing.matched ? filterEligibleNos(existing.matchedBillNos) : [];
+    if (existing && existing.matched && validExistingNos.length > 0 && validExistingNos.length === existing.matchedBillNos.length) {
       entry.matched = true;
-      entry.matchedBillNos = [...existing.matchedBillNos];
+      entry.matchedBillNos = [...validExistingNos];
       entry.matchedBillIds = [...existing.matchedBillIds];
       entry.matchType = existing.matchType;
       entry.matchGroupKey = existing.matchGroupKey;
       entry.isManual = existing.isManual;
-      for (const bn of existing.matchedBillNos) matchedBillNos.add(stripGST(bn));
+      for (const bn of validExistingNos) matchedBillNos.add(stripGST(bn));
       for (const id of existing.matchedBillIds) matchedBillIds.add(id);
       entriesCopy.push(entry);
       continue;
@@ -1216,16 +1232,19 @@ export function matchStatementWithBills(
     entriesCopy.push(entry);
   }
 
-  // Preserve previously matched historical statement entries if not in the new upload
+  // Preserve previously matched historical statement entries if not in the new upload (GPay/Cheque only)
   const currentSigs = new Set(entriesCopy.map(getStatementEntrySignature));
   const currentIds = new Set(entriesCopy.map(e => e.id));
   if (_cachedEntries && Array.isArray(_cachedEntries)) {
     for (const ex of _cachedEntries) {
       if (ex.matched && !currentIds.has(ex.id) && !currentSigs.has(getStatementEntrySignature(ex))) {
-        entriesCopy.push(ex);
-        totalStmtAmt += ex.creditAmount;
-        for (const bn of ex.matchedBillNos) matchedBillNos.add(stripGST(bn));
-        for (const id of ex.matchedBillIds) matchedBillIds.add(id);
+        const validExNos = filterEligibleNos(ex.matchedBillNos);
+        if (validExNos.length > 0 && validExNos.length === ex.matchedBillNos.length) {
+          entriesCopy.push(ex);
+          totalStmtAmt += ex.creditAmount;
+          for (const bn of validExNos) matchedBillNos.add(stripGST(bn));
+          for (const id of ex.matchedBillIds) matchedBillIds.add(id);
+        }
       }
     }
   }

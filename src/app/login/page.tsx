@@ -168,26 +168,10 @@ export default function LoginPage() {
     if (!raw) return false;
     const cleanLower = raw.toLowerCase();
 
-    // 1. Daily system password and owner password
+    // 1. Saved database system password and owner password (no hardcoded defaults)
     const sysPw = (getSystemPassword() || '').trim().toLowerCase();
     const ownPw = (getOwnerPassword() || '').trim().toLowerCase();
-    if (cleanLower === sysPw || cleanLower === ownPw) return true;
-
-    // Check date-based variations (today, yesterday, tomorrow in local & IST timezones)
-    const now = new Date();
-    const dayOffsets = [-1, 0, 1];
-    for (const offset of dayOffsets) {
-      const d = new Date(now.getTime() + offset * 86400000);
-      const dd = String(d.getDate()).padStart(2, '0');
-      const mm = String(d.getMonth() + 1).padStart(2, '0');
-      if (cleanLower === `${dd}${mm}` || cleanLower === `${dd}${mm}as`) return true;
-
-      // Also IST (+5.5h)
-      const dIst = new Date(Date.now() + 5.5 * 3600 * 1000 + offset * 86400000);
-      const ddIst = String(dIst.getDate()).padStart(2, '0');
-      const mmIst = String(dIst.getMonth() + 1).padStart(2, '0');
-      if (cleanLower === `${ddIst}${mmIst}` || cleanLower === `${ddIst}${mmIst}as`) return true;
-    }
+    if ((sysPw && cleanLower === sysPw) || (ownPw && cleanLower === ownPw)) return true;
 
     // 2. Check findUserByPassword in billStore
     if (findUserByPassword(raw) !== null) return true;
@@ -271,11 +255,47 @@ export default function LoginPage() {
       const dIst = new Date(Date.now() + 5.5 * 3600 * 1000);
       const ddIst = String(dIst.getDate()).padStart(2, '0');
       const mmIst = String(dIst.getMonth() + 1).padStart(2, '0');
-      const validOwnerPws = [
-        ownPw.toLowerCase(),
-        `${dd}${mm}as`, `${dd}${mm}`,
-        `${ddIst}${mmIst}as`, `${ddIst}${mmIst}`,
-      ];
+
+      const validOwnerPws: string[] = [];
+      let dbChecked = false;
+
+      // Always check live Supabase settings — NO default/hardcoded password allowed
+      try {
+        const { data: sRows, error: sErr } = await supabase
+          .from('settings')
+          .select('key,value')
+          .in('key', ['pw_suffix', 'owner_password']);
+
+        if (!sErr && Array.isArray(sRows)) {
+          dbChecked = true;
+          const map: Record<string, string> = {};
+          for (const r of sRows) {
+            if (r?.key) map[r.key] = String(r.value ?? '').trim();
+          }
+          const dbSuffix = map['pw_suffix'] || '';
+          const dbOwnerPw = map['owner_password'] || '';
+          setServerData({ settings: { pw_suffix: dbSuffix, owner_password: dbOwnerPw } });
+
+          if (dbOwnerPw) {
+            validOwnerPws.push(dbOwnerPw.toLowerCase());
+          }
+          if (dbSuffix) {
+            validOwnerPws.push(`${dd}${mm}${dbSuffix}`.toLowerCase());
+            validOwnerPws.push(`${ddIst}${mmIst}${dbSuffix}`.toLowerCase());
+          }
+        }
+      } catch {}
+
+      // Offline fallback ONLY to previously DB-synced password (never a hardcoded default)
+      if (!dbChecked && ownPw) {
+        validOwnerPws.push(ownPw.toLowerCase());
+      }
+
+      if (validOwnerPws.length === 0) {
+        setPwError('Database me owner password save nahi hai');
+        setTimeout(() => setPwError(''), 2000);
+        return;
+      }
 
       if (validOwnerPws.includes(cleanPw.toLowerCase())) {
         setRole('owner');
@@ -283,18 +303,6 @@ export default function LoginPage() {
         navigate('/');
         return;
       }
-
-      // Check live Supabase settings in case pw_suffix was recently updated
-      try {
-        const { data: sRow } = await supabase.from('settings').select('value').eq('key', 'pw_suffix').single();
-        const suffix = (sRow?.value || 'AS').trim().toLowerCase();
-        if (cleanPw.toLowerCase() === `${dd}${mm}${suffix}` || cleanPw.toLowerCase() === `${ddIst}${mmIst}${suffix}`) {
-          setRole('owner');
-          setLoggedInName('OWNER');
-          navigate('/');
-          return;
-        }
-      } catch {}
 
       setPwError('Wrong Password');
       setTimeout(() => setPwError(''), 1500);
@@ -355,20 +363,22 @@ export default function LoginPage() {
 
         if (sData && Array.isArray(sData)) {
           let livePws: Record<string, string> = {};
-          let liveSuffix = 'AS';
+          let liveSuffix = '';
           for (const s of sData) {
             if (s.key === 'user_passwords' && s.value) {
               try { livePws = JSON.parse(s.value); } catch {}
             }
-            if (s.key === 'pw_suffix' && s.value) {
-              liveSuffix = s.value;
+            if (s.key === 'pw_suffix' && s.value !== undefined) {
+              liveSuffix = String(s.value || '').trim();
             }
           }
 
-          if (Object.keys(livePws).length > 0) {
-            setLoadedUserPasswords(livePws);
-            setServerData({ settings: { user_passwords: JSON.stringify(livePws), pw_suffix: liveSuffix } });
-            try { localStorage.setItem('vt_user_passwords', JSON.stringify(livePws)); } catch {}
+          if (Object.keys(livePws).length > 0 || liveSuffix) {
+            if (Object.keys(livePws).length > 0) {
+              setLoadedUserPasswords(livePws);
+              try { localStorage.setItem('vt_user_passwords', JSON.stringify(livePws)); } catch {}
+            }
+            setServerData({ settings: { ...(Object.keys(livePws).length > 0 ? { user_passwords: JSON.stringify(livePws) } : {}), pw_suffix: liveSuffix } });
 
             // Check if entered password matches any user in live Supabase
             for (const [uName, uPw] of Object.entries(livePws)) {
@@ -402,26 +412,8 @@ export default function LoginPage() {
         console.warn('[LoginPage] Live Supabase password check note:', err);
       }
 
-      // 4. Daily system password (e.g. DDMMAS or DDMM)
-      if (cleanPw === sysPw || cleanPw.toLowerCase() === sysPw.toLowerCase()) {
-        const targetName = pendingUserName || 'PRATIXA';
-        setRole('user');
-        setLoggedInName(targetName);
-        navigate('/');
-        return;
-      }
-
-      const now = new Date();
-      const dd = String(now.getDate()).padStart(2, '0');
-      const mm = String(now.getMonth() + 1).padStart(2, '0');
-      const dIst = new Date(Date.now() + 5.5 * 3600 * 1000);
-      const ddIst = String(dIst.getDate()).padStart(2, '0');
-      const mmIst = String(dIst.getMonth() + 1).padStart(2, '0');
-      const validSysPws = [
-        `${dd}${mm}`, `${dd}${mm}as`, `${dd}${mm}AS`,
-        `${ddIst}${mmIst}`, `${ddIst}${mmIst}as`, `${ddIst}${mmIst}AS`,
-      ];
-      if (validSysPws.some(p => p.toLowerCase() === cleanPw.toLowerCase())) {
+      // 4. Saved database system password (only if configured in DB)
+      if (sysPw && (cleanPw === sysPw || cleanPw.toLowerCase() === sysPw.toLowerCase())) {
         const targetName = pendingUserName || 'PRATIXA';
         setRole('user');
         setLoggedInName(targetName);

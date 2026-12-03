@@ -598,7 +598,7 @@ async function processMessage(msg: WAMessage) {
       }
     }
 
-    const apiKey = getEffectiveGeminiApiKey();
+    const apiKey = await getGeminiKey();
     const result = await extractPaymentEntries({
       apiKey,
       text: text || undefined,

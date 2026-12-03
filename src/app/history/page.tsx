@@ -27,6 +27,8 @@ import {
   parseStatementFile,
   matchStatementWithBills,
   downloadUnmatchedStatementEntries,
+  isBankPayBill,
+  stripGST,
   STATEMENT_MATCHED_AMOUNT_CLS,
   type StatementEntry,
   type BillMatchLookupResult,
@@ -236,6 +238,8 @@ const StatementEntryRow = memo(function StatementEntryRow({
                           {lk.billNo}: ₹{lk.amount.toLocaleString('en-IN')}
                           {lk.partyName && <span className="opacity-75 font-normal ml-0.5">({lk.partyName.slice(0, 14)})</span>}
                         </>
+                      ) : lk.ineligibleReason ? (
+                        <>❌ {lk.queryNo} ({lk.ineligibleReason})</>
                       ) : (
                         <>❌ {lk.queryNo} nahi mila</>
                       )}
@@ -334,6 +338,7 @@ export default function HistoryPage() {
     query: string;
   } | null>(null);
   const [filterMatchedOnly, setFilterMatchedOnly] = useState(false);
+  const [statementViewOnly, setStatementViewOnly] = useState(false);
   const [uploadFeedback, setUploadFeedback] = useState<string | null>(null);
 
   const handleManualMatchSubmit = (
@@ -427,6 +432,7 @@ export default function HistoryPage() {
       setUploadFeedback(
         `✅ Matched ${result.stats.matchedStatementRows} statement entries (${result.stats.matchedBillsCount} bills, ₹${result.stats.matchedBillsTotalAmount.toLocaleString('en-IN')}). ${unCount > 0 ? `⚠️ ${unCount} unmatched entries available to download.` : '🎉 Sabhi entries match ho gayi!'}`
       );
+      setStatementViewOnly(true);
       setStatementModalOpen(true);
     } catch (err: any) {
       console.error(err);
@@ -441,6 +447,7 @@ export default function HistoryPage() {
     if (entries.length === 0) return;
     const result = matchStatementWithBills(entries, bills);
     const unCount = result.stats.unmatchedStatementRows;
+    setStatementViewOnly(true);
     setUploadFeedback(
       `✅ Re-match complete: ${result.stats.matchedStatementRows} matched (${result.stats.matchedBillsCount} bills, ₹${result.stats.matchedBillsTotalAmount.toLocaleString('en-IN')}). ${unCount > 0 ? `⚠️ ${unCount} unmatched entries available.` : '🎉 All matched!'}`
     );
@@ -467,8 +474,31 @@ export default function HistoryPage() {
     }
   };
 
+  const eligibleBankBillNos = useMemo(() => {
+    const s = new Set<string>();
+    for (const b of bills) {
+      if (isBankPayBill(b) && b.billNo) {
+        s.add(stripGST(b.billNo));
+      }
+    }
+    return s;
+  }, [bills]);
+
+  const sanitizedModalEntries = useMemo(() => {
+    if (bills.length === 0) return entries;
+    return entries.map(e => {
+      if (!e.matched) return e;
+      const validNos = e.matchedBillNos.filter(bn => eligibleBankBillNos.has(stripGST(bn)));
+      if (validNos.length === e.matchedBillNos.length) return e;
+      if (validNos.length === 0) {
+        return { ...e, matched: false, matchedBillNos: [], matchedBillIds: [] };
+      }
+      return { ...e, matchedBillNos: validNos };
+    });
+  }, [entries, bills.length, eligibleBankBillNos]);
+
   const filteredModalEntries = useMemo(() => {
-    let list = entries;
+    let list = sanitizedModalEntries;
     if (modalTab === 'matched') list = list.filter(e => e.matched);
     if (modalTab === 'unmatched') list = list.filter(e => !e.matched);
     if (!modalSearch.trim()) return list;
@@ -482,14 +512,18 @@ export default function HistoryPage() {
         e.matchedBillNos.some(bn => bn.toLowerCase().includes(qLower))
       );
     });
-  }, [entries, modalTab, modalSearch]);
+  }, [sanitizedModalEntries, modalTab, modalSearch]);
 
   const rows = useMemo(() => {
     const term = q.trim().toLowerCase();
-    let list = bills.filter(b => histOf(b).length > 0 || !!b.editDate);
+    let list: Bill[];
 
     if (filterMatchedOnly) {
-      list = list.filter(b => isMatched(b));
+      list = bills.filter(b => isBankPayBill(b) && isMatched(b));
+    } else if (statementViewOnly) {
+      list = bills.filter(b => isBankPayBill(b) && (histOf(b).length > 0 || !!b.editDate || isMatched(b)));
+    } else {
+      list = bills.filter(b => histOf(b).length > 0 || !!b.editDate);
     }
 
     const filtered = !term
@@ -550,7 +584,7 @@ export default function HistoryPage() {
         return pb.localeCompare(pa);
       })
       .slice(0, 1000);
-  }, [bills, q, sort, filterMatchedOnly, isMatched]);
+  }, [bills, q, sort, filterMatchedOnly, statementViewOnly, isMatched]);
 
   const totalEdits = useMemo(() => rows.reduce((s, b) => s + histOf(b).length, 0), [rows]);
 
@@ -687,6 +721,8 @@ export default function HistoryPage() {
                   onClick={() => {
                     if (confirm('Statement match data clear karein? Sabhi yellow highlights hat jayengi.')) {
                       clearStatementMatch();
+                      setStatementViewOnly(false);
+                      setFilterMatchedOnly(false);
                       setUploadFeedback(null);
                     }
                   }}
@@ -695,6 +731,18 @@ export default function HistoryPage() {
                   className="h-4 min-h-4 px-1 rounded-sm border-destructive/30 hover:bg-destructive/10 text-destructive font-black text-[9px] uppercase"
                 >
                   Clear
+                </Button>
+
+                <Button
+                  type="button"
+                  onClick={() => setStatementViewOnly(p => !p)}
+                  variant={statementViewOnly ? 'secondary' : 'outline'}
+                  aria-pressed={statementViewOnly}
+                  title="Sirf GPay aur Cheque entry wale bills dikhayein (Cash/FBR/Credit hide)"
+                  className="h-4 min-h-4 px-1 rounded-sm font-black text-[9px] uppercase gap-0.5 [&_svg]:size-2"
+                >
+                  <Landmark className="w-3 h-3" />
+                  <span>{statementViewOnly ? "GPay/Chq Only" : "Statement Bills"}</span>
                 </Button>
 
                 <Button
@@ -890,7 +938,11 @@ export default function HistoryPage() {
               {rows.length === 0 && (
                 <tr>
                   <td colSpan={11} className="px-3 py-6 text-center text-[11px] font-black uppercase text-muted-foreground">
-                    {filterMatchedOnly ? 'No statement-matched bills found' : 'No edit history found'}
+                    {filterMatchedOnly
+                      ? 'No matched GPay/Cheque bills found'
+                      : statementViewOnly
+                      ? 'No GPay or Cheque bills found for statement match'
+                      : 'No edit history found'}
                   </td>
                 </tr>
               )}
